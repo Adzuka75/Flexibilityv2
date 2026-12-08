@@ -1,12 +1,10 @@
 name: FLEXIBILITY Android APK
 
 on:
-  push:
-    branches:
-      - main
-      - master
-  pull_request:
   workflow_dispatch:
+  push:
+    branches: [main, master]
+  pull_request:
 
 permissions:
   contents: read
@@ -15,8 +13,10 @@ jobs:
   build:
     name: Build debug APK
     runs-on: ubuntu-latest
-    timeout-minutes: 30
-
+    timeout-minutes: 35
+    env:
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+      ANDROID_HOME: /usr/local/lib/android/sdk
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -27,34 +27,32 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install Android SDK packages
+      - name: Accept Android SDK licences and install required packages
+        shell: bash
         run: |
-          sdkmanager --install \
-            'platforms;android-36' \
-            'build-tools;36.0.0' \
-            'platform-tools'
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager -print -quit 2>/dev/null || true)"
+          if [[ -z "$SDKMANAGER" ]]; then
+            echo "ERROR: sdkmanager not found"
+            exit 1
+          fi
+          set +o pipefail
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses
+          LICENSE_STATUS=${PIPESTATUS[1]}
+          set -o pipefail
+          if [[ "$LICENSE_STATUS" -ne 0 ]]; then exit "$LICENSE_STATUS"; fi
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" 'platform-tools' 'platforms;android-36' 'build-tools;36.0.0'
 
       - name: Find Android project directory
         shell: bash
         run: |
           set -euo pipefail
-          SETTINGS_FILE="$(find . -maxdepth 5 -type f \
-            \( -name 'settings.gradle.kts' -o -name 'settings.gradle' \) \
-            -not -path './.git/*' -print -quit)"
-          if [[ -z "$SETTINGS_FILE" ]]; then
-            echo 'ERROR: Gradle settings file not found.'
-            exit 1
-          fi
+          SETTINGS_FILE="$(find . -maxdepth 6 -type f \( -name 'settings.gradle.kts' -o -name 'settings.gradle' \) -not -path './.git/*' -print -quit)"
+          if [[ -z "$SETTINGS_FILE" ]]; then exit 1; fi
           PROJECT_DIR="$(dirname "$SETTINGS_FILE")"
-          if [[ ! -f "$PROJECT_DIR/app/build.gradle.kts" && ! -f "$PROJECT_DIR/app/build.gradle" ]]; then
-            echo "ERROR: Android app module not found in $PROJECT_DIR/app"
-            exit 1
-          fi
+          if [[ ! -f "$PROJECT_DIR/app/build.gradle.kts" && ! -f "$PROJECT_DIR/app/build.gradle" ]]; then exit 1; fi
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
-          echo "Project found: $PROJECT_DIR"
 
       - name: Set up Gradle 8.13
         uses: gradle/actions/setup-gradle@v4
@@ -65,23 +63,15 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          java -version
-          gradle --version
-          gradle --no-daemon --stacktrace --console=plain \
-            -p "$PROJECT_DIR" \
-            assembleDebug
+          gradle --no-daemon --stacktrace --console=plain -p "$PROJECT_DIR" assembleDebug
           APK_PATH="$PROJECT_DIR/app/build/outputs/apk/debug/app-debug.apk"
-          if [[ ! -s "$APK_PATH" ]]; then
-            echo "ERROR: APK not found: $APK_PATH"
-            find "$PROJECT_DIR/app/build/outputs" -type f -name '*.apk' -print 2>/dev/null || true
-            exit 1
-          fi
+          if [[ ! -s "$APK_PATH" ]]; then exit 1; fi
           echo "APK_PATH=$APK_PATH" >> "$GITHUB_ENV"
-          ls -lh "$APK_PATH"
 
-      - name: Upload APK
+      - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: FLEXIBILITY-debug-APK
           path: ${{ env.APK_PATH }}
+          if-no-files-found: error
           retention-days: 14
